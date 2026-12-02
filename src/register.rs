@@ -47,6 +47,21 @@ mod platform {
     use super::*;
 
     /// (manifest directory, is Firefox) for every browser that's set up for this user.
+    #[cfg(target_os = "macos")]
+    fn targets() -> Vec<(PathBuf, bool)> {
+        let support = dirs::home_dir().unwrap_or_default().join("Library/Application Support");
+        let mut out = vec![(support.join("Mozilla/NativeMessagingHosts"), true)];
+        for dir in ["Google/Chrome", "Google/Chrome Beta", "Google/Chrome Canary", "Chromium",
+                    "BraveSoftware/Brave-Browser", "Microsoft Edge", "Vivaldi", "com.operasoftware.Opera"] {
+            if support.join(dir).is_dir() {
+                out.push((support.join(dir).join("NativeMessagingHosts"), false));
+            }
+        }
+        out
+    }
+
+    /// (manifest directory, is Firefox) for every browser that's set up for this user.
+    #[cfg(not(target_os = "macos"))]
     fn targets() -> Vec<(PathBuf, bool)> {
         let home = dirs::home_dir().unwrap_or_default();
         let config = dirs::config_dir().unwrap_or_else(|| home.join(".config"));

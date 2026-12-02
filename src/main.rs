@@ -53,7 +53,35 @@ fn attach_console() {
 #[cfg(not(windows))]
 fn attach_console() {}
 
+/// macOS: GTK's data (settings schemas, icons, image loaders) comes in TurboDM.app's
+/// Contents/Resources (packaging/macos/bundle.sh).
+#[cfg(target_os = "macos")]
+fn use_app_bundle() {
+    let Ok(exe) = std::env::current_exe() else { return };
+    let Some(contents) = exe.parent().filter(|d| d.ends_with("Contents/MacOS")).and_then(|d| d.parent()) else { return };
+    let resources = contents.join("Resources");
+    let share = resources.join("share");
+    // SAFETY: first thing in main, no other threads yet
+    unsafe {
+        std::env::set_var("XDG_DATA_DIRS", &share);
+        std::env::set_var("GSETTINGS_SCHEMA_DIR", share.join("glib-2.0/schemas"));
+    }
+    // the loaders' list names them by full path: written for where the app is now
+    let Ok(list) = std::fs::read_to_string(resources.join("lib/gdk-pixbuf-2.0/loaders.cache.in")) else { return };
+    let Some(cache) = dirs::cache_dir().map(|d| d.join("turbodm")) else { return };
+    let file = cache.join("loaders.cache");
+    let list = list.replace("@RESOURCES@", &resources.to_string_lossy());
+    if std::fs::read_to_string(&file).ok().as_deref() != Some(list.as_str()) {
+        let _ = std::fs::create_dir_all(&cache);
+        let _ = std::fs::write(&file, list);
+    }
+    // SAFETY: as above
+    unsafe { std::env::set_var("GDK_PIXBUF_MODULE_FILE", &file) };
+}
+
 fn main() {
+    #[cfg(target_os = "macos")]
+    use_app_bundle();
     let args: Vec<String> = std::env::args().skip(1).collect();
     if matches!(args.first().map(String::as_str), Some("get" | "video" | "--version" | "-V" | "--help" | "-h")) {
         attach_console();

@@ -1,0 +1,77 @@
+# macOS: TurboDM.app in a .dmg for Apple silicon and Intel, with GTK from Homebrew inside
+# (packaging/macos/bundle.sh). Part of release.yml; run it by hand to add the .dmg files to a
+# release that has none yet:
+#   gh workflow run macos.yml -f release=v1.14.0
+name: macOS
+on:
+  workflow_call:
+  workflow_dispatch:
+    inputs:
+      release:
+        description: "Existing release to add the .dmg files to (e.g. v1.14.0); empty: just build"
+        required: false
+        default: ""
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: macOS ${{ matrix.arch }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: macos-14, arch: arm64, min: "14.0" }
+          - { runner: macos-15-intel, arch: x64, min: "15.0" }
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v5
+      - run: brew install gtk4 librsvg dylibbundler pkgconf
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test --release
+      - run: tools/build-extension.sh
+      - run: cargo build --release
+      - run: packaging/macos/bundle.sh ${{ matrix.arch }} ${{ matrix.min }}
+      - name: Smoke test (starts without Homebrew's libraries, stays running)
+        run: |
+          app=dist/macos/TurboDM.app
+          # hide Homebrew so only the app's own libraries can be found
+          cellar=$(brew --cellar)
+          sudo mv "$cellar" "$cellar.hidden"
+          trap 'sudo mv "$cellar.hidden" "$cellar"' EXIT
+          "$app/Contents/MacOS/turbodm" --version
+          mkdir -p "$HOME/Library/Application Support/turbodm"
+          echo '{"browsers_offered": true}' > "$HOME/Library/Application Support/turbodm/settings.json"
+          "$app/Contents/MacOS/turbodm" > turbodm.log 2>&1 &
+          sleep 15
+          screencapture -x macos-${{ matrix.arch }}.png || true
+          cat turbodm.log
+          pgrep -x turbodm || { echo "TurboDM didn't stay running"; exit 1; }
+          pkill -x turbodm
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos-${{ matrix.arch }}
+          path: dist/macos/*.dmg
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: macos-screenshot-${{ matrix.arch }}
+          path: "*.png"
+
+  upload:
+    name: Add to ${{ inputs.release }}
+    needs: build
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.release != '' }}
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: macos-*
+          path: artifacts
+          merge-multiple: true
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "${{ inputs.release }}" --clobber -R "${{ github.repository }}" artifacts/*.dmg

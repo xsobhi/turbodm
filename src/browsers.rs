@@ -19,25 +19,39 @@ struct Known {
     extensions_page: Option<&'static str>,
     windows_data: &'static str,
     linux_data: &'static str,
+    mac_program: &'static str, // in /Applications
+    mac_data: &'static str,    // in ~/Library/Application Support
 }
 
 const KNOWN: [Known; 6] = [
     Known { name: "Firefox", linux: &["firefox"], exe: "firefox.exe", extensions_page: None,
-            windows_data: r"Mozilla\Firefox\Profiles", linux_data: ".mozilla/firefox" },
+            windows_data: r"Mozilla\Firefox\Profiles", linux_data: ".mozilla/firefox",
+            mac_program: "Firefox.app/Contents/MacOS/firefox", mac_data: "Firefox/Profiles" },
     Known { name: "Google Chrome", linux: &["google-chrome", "google-chrome-stable"], exe: "chrome.exe",
-            extensions_page: Some("chrome://extensions"), windows_data: r"Google\Chrome\User Data", linux_data: ".config/google-chrome" },
+            extensions_page: Some("chrome://extensions"), windows_data: r"Google\Chrome\User Data", linux_data: ".config/google-chrome",
+            mac_program: "Google Chrome.app/Contents/MacOS/Google Chrome", mac_data: "Google/Chrome" },
     Known { name: "Microsoft Edge", linux: &["microsoft-edge", "microsoft-edge-stable"], exe: "msedge.exe",
-            extensions_page: Some("edge://extensions"), windows_data: r"Microsoft\Edge\User Data", linux_data: ".config/microsoft-edge" },
+            extensions_page: Some("edge://extensions"), windows_data: r"Microsoft\Edge\User Data", linux_data: ".config/microsoft-edge",
+            mac_program: "Microsoft Edge.app/Contents/MacOS/Microsoft Edge", mac_data: "Microsoft Edge" },
     Known { name: "Brave", linux: &["brave-browser", "brave"], exe: "brave.exe", extensions_page: Some("brave://extensions"),
-            windows_data: r"BraveSoftware\Brave-Browser\User Data", linux_data: ".config/BraveSoftware/Brave-Browser" },
+            windows_data: r"BraveSoftware\Brave-Browser\User Data", linux_data: ".config/BraveSoftware/Brave-Browser",
+            mac_program: "Brave Browser.app/Contents/MacOS/Brave Browser", mac_data: "BraveSoftware/Brave-Browser" },
     Known { name: "Chromium", linux: &["chromium", "chromium-browser"], exe: "", extensions_page: Some("chrome://extensions"),
-            windows_data: r"Chromium\User Data", linux_data: ".config/chromium" },
+            windows_data: r"Chromium\User Data", linux_data: ".config/chromium",
+            mac_program: "Chromium.app/Contents/MacOS/Chromium", mac_data: "Chromium" },
     Known { name: "Vivaldi", linux: &["vivaldi", "vivaldi-stable"], exe: "vivaldi.exe", extensions_page: Some("vivaldi://extensions"),
-            windows_data: r"Vivaldi\User Data", linux_data: ".config/vivaldi" },
+            windows_data: r"Vivaldi\User Data", linux_data: ".config/vivaldi",
+            mac_program: "Vivaldi.app/Contents/MacOS/Vivaldi", mac_data: "Vivaldi" },
 ];
 
 pub fn installed() -> Vec<Browser> {
     KNOWN.iter().filter_map(|known| {
+        if cfg!(target_os = "macos") {
+            let program = [PathBuf::from("/Applications"), dirs::home_dir().unwrap_or_default().join("Applications")]
+                .into_iter().map(|dir| dir.join(known.mac_program)).find(|p| p.is_file())?;
+            let data = dirs::data_dir().unwrap_or_default().join(known.mac_data);
+            return Some(Browser { name: known.name, program, extensions_page: known.extensions_page, data });
+        }
         let program = if cfg!(windows) { registered(known.exe) } else { known.linux.iter().find_map(|c| in_path(c)) };
         let data = if cfg!(windows) {
             let base = if known.extensions_page.is_none() { dirs::data_dir() } else { dirs::data_local_dir() };
@@ -125,11 +139,12 @@ fn registered(_exe: &str) -> Option<PathBuf> {
 }
 
 /// The folder with the extension (chrome/, firefox/, turbodm-firefox.xpi): next to the
-/// program on Windows, in share/turbodm on Linux.
+/// program on Windows, in share/turbodm on Linux, in TurboDM.app's Resources on macOS.
 pub fn extension_dir() -> Option<PathBuf> {
     let exe = std::env::current_exe().ok()?;
     let prefix = exe.parent()?.parent()?;
-    [prefix.join("extension"), prefix.join("share/turbodm/extension"), crate::config::data_dir().join("extension")]
+    [prefix.join("extension"), prefix.join("share/turbodm/extension"), prefix.join("Resources/extension"),
+     crate::config::data_dir().join("extension")]
         .into_iter().find(|dir| dir.join("chrome").is_dir())
 }
 

@@ -184,10 +184,15 @@ jobs:
           name: windows-screenshots
           path: "*.png"
 
+  macos:
+    name: macOS
+    if: ${{ inputs.tag == '' }}
+    uses: ./.github/workflows/macos.yml
+
   release:
     name: GitHub release
-    needs: [linux, rpm-test, windows]
-    if: ${{ !cancelled() && needs.linux.result == 'success' && (inputs.tag != '' || (needs.windows.result == 'success' && startsWith(github.ref, 'refs/tags/'))) }}
+    needs: [linux, rpm-test, windows, macos]
+    if: ${{ !cancelled() && needs.linux.result == 'success' && (inputs.tag != '' || (needs.windows.result == 'success' && needs.macos.result == 'success' && startsWith(github.ref, 'refs/tags/'))) }}
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v5
@@ -218,7 +223,7 @@ jobs:
             cat packaging/release-notes.md
           } > notes.md
           gh release create "$tag" --title "TurboDM ${tag#v}" --notes-file notes.md \
-            $(find artifacts -type f \( -name '*.deb' -o -name '*.rpm' -o -name '*.exe' -o -name '*.zip' \))
+            $(find artifacts -type f \( -name '*.deb' -o -name '*.rpm' -o -name '*.exe' -o -name '*.zip' -o -name '*.dmg' \))
 
   apt:
     name: apt repository

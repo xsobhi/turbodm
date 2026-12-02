@@ -73,8 +73,16 @@ async fn open_with(ctx: &Ctx, file: &gio::File) -> Result<(), glib::Error> {
     launcher.launch_future(Some(&ctx.win.window).filter(|w| w.is_realized())).await
 }
 
+/// Open Finder with the file selected.
+#[cfg(target_os = "macos")]
+async fn show_in_folder(file: &gio::File) -> Result<(), glib::Error> {
+    let path = file.path().unwrap_or_default();
+    std::process::Command::new("open").arg("-R").arg(path).spawn().map(|_| ())
+        .map_err(|e| glib::Error::new(gio::IOErrorEnum::Failed, &e.to_string()))
+}
+
 /// Open the folder with the file selected (Nemo, Nautilus, Dolphin, Caja, Thunar…).
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 async fn show_in_folder(file: &gio::File) -> Result<(), glib::Error> {
     let bus = gio::bus_get_future(gio::BusType::Session).await?;
     let args = (vec![file.uri().to_string()], "").to_variant(); // (uris, startup id)
