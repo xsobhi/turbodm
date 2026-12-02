@@ -49,6 +49,10 @@ grep -q '@RESOURCES@' "$C/Resources/lib/gdk-pixbuf-2.0/loaders.cache.in"
 fix=(-x "$C/MacOS/turbodm")
 for loader in "$C/Resources/lib/gdk-pixbuf-2.0/loaders/"*; do fix+=(-x "$loader"); done
 dylibbundler -of -b "${fix[@]}" -d "$C/Frameworks" -p @executable_path/../Frameworks/ -s "$BREW/lib"
+for loader in "$C/Resources/lib/gdk-pixbuf-2.0/loaders/"*; do
+    install_name_tool -id "@executable_path/../Resources/lib/gdk-pixbuf-2.0/loaders/$(basename "$loader")" "$loader"
+    codesign --force --sign - "$loader"
+done
 if otool -L "$C/MacOS/turbodm" "$C/Frameworks/"* "$C/Resources/lib/gdk-pixbuf-2.0/loaders/"* \
         | grep -E "^\s+($BREW|/usr/local|/opt/homebrew)/"; then
     echo "error: libraries still used from Homebrew (above)" >&2
