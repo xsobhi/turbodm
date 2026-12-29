@@ -118,7 +118,9 @@ globalThis.__turbodmPost ??= (() => {
   // one (YouTube and most sites play "blob:" streams) as the page for TurboDM to look at.
   function message(video) {
     const src = (video && (video.currentSrc || video.src)) || "";
-    if (/^https?:/i.test(src)) return { type: "media-file", url: src, referrer: location.href };
+    const playlist = globalThis.__turbodmStreams?.find(video);
+    if (playlist) return { type: "video", url: playlist, referrer: location.href, playlist: true };
+    if (/^https?:/i.test(src) && !/(?:\.(?:m4s|cmfv|cmfa)|\d\.ts)([?#]|$)/i.test(src)) return { type: "media-file", url: src, referrer: location.href };
     const url = video ? permalink(video) : location.href; // (in a frame: the embedded player's)
     return { type: "video", url, referrer: document.referrer || null };
   }
@@ -132,7 +134,12 @@ globalThis.__turbodmPost ??= (() => {
   // no telling which video this is.
   async function resolve(video) {
     const what = message(video);
-    if (!unsure(what)) return what;
+    if (!unsure(what)) {
+      if (what.type === "video" && !what.playlist && document.querySelectorAll("video").length === 1) {
+        what.parts = globalThis.__turbodmStreams?.partial();
+      }
+      return what;
+    }
     const url = await onFacebook(video);
     return url ? { ...what, url } : { ...what, unknown: true };
   }

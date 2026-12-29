@@ -13,6 +13,7 @@ impl ProgressWindow {
     /// Update from the engine; false when the download no longer exists.
     pub fn refresh(&self, manager: &Manager) -> bool {
         let Some(s) = manager.get(&self.id) else { return false };
+        self.assembly(&s);
         let downloaded = match s.progress {
             Some(p) => format!("{} ({:.2}%)", human_size(Some(s.downloaded)), p * 100.0),
             None => human_size(Some(s.downloaded)),

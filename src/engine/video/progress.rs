@@ -16,6 +16,7 @@ const FILE: &str = "TDM-F ";
 pub enum Line {
     Progress { format: String, done: Option<u64>, total: Option<u64>, finished: bool },
     File(PathBuf),
+    Finalizing,
     Merging, // FFmpeg joins the video and the sound
     Other,
 }
@@ -42,6 +43,9 @@ pub fn parse(line: &str) -> Line {
     }
     if line.starts_with("[Merger] Merging formats into") {
         return Line::Merging;
+    }
+    if line.starts_with("[FixupM3u8]") || line.starts_with("[VideoRemuxer]") || line.starts_with("[ExtractAudio]") {
+        return Line::Finalizing;
     }
     Line::Other
 }
@@ -88,7 +92,7 @@ impl Tally {
             part.done = done;
         }
         if finished {
-            part.done = part.total.unwrap_or(part.done).max(part.done);
+            part.done = done.unwrap_or_else(|| part.total.unwrap_or(part.done).max(part.done));
             part.total = Some(part.done);
         }
         self.current = (!finished).then_some(index);
@@ -133,6 +137,7 @@ mod tests {
         assert_eq!(parse(r"TDM-F C:\Users\me\Downloads\Video\test 100% x.mp4"),
                    Line::File(PathBuf::from(r"C:\Users\me\Downloads\Video\test 100% x.mp4")));
         assert_eq!(parse(r#"[Merger] Merging formats into "C:\x\a.mp4""#), Line::Merging);
+        assert_eq!(parse("[FixupM3u8] Fixing MPEG-TS in MP4"), Line::Finalizing);
         assert_eq!(parse("[download] Resuming download at byte 2574371"), Line::Other);
         assert_eq!(parse("TDM-P downloading|1|2"), Line::Other); // not ours after all
     }
@@ -154,6 +159,13 @@ mod tests {
         let mut odd = Tally::new(&[("x".into(), None)]);
         odd.update("x", Some(10), None, false);
         assert_eq!((odd.done(), odd.total()), (10, None));
+    }
+
+    #[test]
+    fn actual_bytes_replace_a_high_hls_estimate() {
+        let mut tally = Tally::new(&[("a".into(), Some(8000))]);
+        tally.update("a", Some(4500), None, true);
+        assert_eq!((tally.done(), tally.total()), (4500, Some(4500)));
     }
 
     #[test]

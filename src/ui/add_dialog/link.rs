@@ -94,7 +94,7 @@ fn info(size: Option<u64>, resumable: bool) -> String {
 /// The server answered with a web page: look for a video on it (unless there was none).
 fn page(ctx: &Rc<Ctx>, form: &Rc<Form>, content_type: Option<&str>) -> bool {
     let url = form.url();
-    if !content_type.is_some_and(is_web_page) || form.video.not_here(&url) {
+    if !content_type.is_some_and(|t| is_web_page(t) || turbodm::engine::video::manifest_type(t)) || form.video.not_here(&url) {
         return false;
     }
     form.take_early(ctx, None); // the page itself isn't wanted

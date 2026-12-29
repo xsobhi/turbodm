@@ -17,6 +17,9 @@ pub async fn run(task: Arc<Task>, shared: Arc<Shared>, cancel: CancellationToken
         return super::video::run(task, shared, cancel).await; // a web page's video (its parts)
     }
     let outcome = match prepare(&task, &shared, &cancel).await {
+        Ok(_) if !cancel.is_cancelled() && task.info.lock().unwrap().video.is_some() => {
+            return super::video::run(task, shared, cancel).await;
+        }
         Ok(first) if !cancel.is_cancelled() => download(&task, &shared, &cancel, first).await,
         Ok(_) => Ok(false),
         Err(msg) => Err(msg),
@@ -48,6 +51,18 @@ async fn prepare(task: &Task, shared: &Shared, cancel: &CancellationToken)
         .map_err(|e| e.to_string())? else {
         return Ok(None); // paused meanwhile
     };
+    // A server can hide the playlist behind a path without a file extension. Dialogs
+    // use the MIME type to offer a quality picker. Headless downloads choose it here.
+    if super::video::manifest_type(&probe.content_type) || super::video::is_manifest(&probe.final_url) {
+        let mut info = task.info.lock().unwrap();
+        if info.checksum.is_none() && task.segments.lock().unwrap().is_none() {
+            info.content_type = Some(probe.content_type.clone());
+            if !task.pending.load(std::sync::atomic::Ordering::Relaxed) {
+                super::video::VideoJob::default().attach(&mut info);
+                return Ok(None);
+            }
+        }
+    }
     let min_split = settings.min_split_kib * 1024;
     // going on with what's on the disk: the bytes just before where it goes on must still match
     let saved = task.segments.lock().unwrap().as_ref().map(|map| map.saved());
@@ -162,7 +177,12 @@ async fn download(task: &Arc<Task>, shared: &Shared, cancel: &CancellationToken,
     let file = ctx.file.clone();
     drop(ctx);
     // (a disk that can't be asked, as some network ones, has it written all the same)
-    let _ = tokio::task::spawn_blocking(move || file.sync_all()).await;
+    tokio::task::spawn_blocking(move || file.sync_all()).await
+        .map_err(|e| format!("Cannot finish saving the file: {e}"))?
+        .or_else(|e| match e.kind() {
+            std::io::ErrorKind::Unsupported | std::io::ErrorKind::InvalidInput => Ok(()),
+            _ => Err(format!("Cannot finish saving the file: {e}")),
+        })?;
     verify(task, &segments).await?;
     let mut info = task.info.lock().unwrap(); // its name/folder now, not when it started
     let path = info.path();

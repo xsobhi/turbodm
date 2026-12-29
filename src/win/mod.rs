@@ -145,6 +145,11 @@ impl App {
             }
             // the browser's menu needs the helpers (it was told so): the window that gets them
             Message::VideoQualities { .. } => helpers::with_helpers(self, |_| {}),
+            Message::TsParts { urls, title, referrer, user_agent } => {
+                if let Some(req) = turbodm::engine::video::capture::request(&urls, &title, &referrer, &user_agent) {
+                    self.handle_download(req, true);
+                }
+            }
             Message::VideoPeek { url, referrer, cookies, user_agent } => {
                 let headers = turbodm::engine::http::Headers { user_agent, referrer, cookies, extra: vec![] };
                 turbodm::engine::video::look_ahead(&self.manager.shared, &self.rt, url, headers);

@@ -235,6 +235,24 @@ function storeLeavesOut(url) {
   return STORE_COPY && YOUTUBE.test(url || "");
 }
 
+// Extensionless playlists: relay successful responses to the exact document
+// that made the request. No request headers, cookies or tab history are stored.
+api.webRequest.onHeadersReceived.addListener((d) => {
+  if (d.tabId < 0 || d.statusCode < 200 || d.statusCode >= 300 || storeLeavesOut(d.url) ||
+      storeLeavesOut(d.initiator) || storeLeavesOut(d.documentUrl)) return;
+  const mime = d.responseHeaders?.find(h => h.name.toLowerCase() === "content-type")?.value || "";
+  if (!/^(?:(?:application|audio)\/(?:vnd\.apple\.|x-)?mpegurl|application\/dash\+xml)\s*(;|$)/i.test(mime)) return;
+  const frame = d.documentId ? { documentId: d.documentId } : { frameId: d.frameId };
+  api.tabs.sendMessage(d.tabId, { type: "tdm-manifest", url: d.url }, frame).catch(() => {});
+}, { urls: ["http://*/*", "https://*/*"], types: ["xmlhttprequest", "media", "other"] }, ["responseHeaders"]);
+
+async function videoInFrame(tab, frameId, fallback) {
+  if (!tab || storeLeavesOut(tab.url) || storeLeavesOut(fallback.url)) return fallback;
+  const result = await api.tabs.sendMessage(tab.id, { type: "tdm-find-stream" }, { frameId }).catch(() => null);
+  if (!result?.url || !/^https?:/i.test(result.url) || storeLeavesOut(result.url)) return fallback;
+  return { ...fallback, url: result.url, referrer: result.page };
+}
+
 // (the store copy: "Download video with TurboDM" hidden on YouTube's pages)
 function showVideoMenuFor(url) {
   if (STORE_COPY) api.contextMenus.update("tdm-video", { visible: !storeLeavesOut(url) }, () => void api.runtime.lastError);
@@ -295,11 +313,12 @@ function createMenus() {
 api.runtime.onInstalled.addListener(createMenus);
 createMenus(); // Firefox recreates menus each time the background page loads
 
-api.contextMenus.onClicked.addListener((info, tab) => {
+api.contextMenus.onClicked.addListener(async (info, tab) => {
   if (info.menuItemId === "tdm-video") {
     const url = videoPage(info, tab);
     if (url && /^https?:/i.test(url) && !storeLeavesOut(url)) {
-      handOffVideo({ url, referrer: info.pageUrl, storeId: tab && tab.cookieStoreId }).catch((err) =>
+      const target = { url, referrer: info.pageUrl, storeId: tab && tab.cookieStoreId };
+      handOffVideo(info.linkUrl ? target : await videoInFrame(tab, info.frameId ?? 0, target)).catch((err) =>
         console.warn("TurboDM is not reachable:", err),
       );
     }
@@ -345,10 +364,24 @@ api.runtime.onMessage.addListener((message, sender, reply) => {
     );
     return false;
   }
+  if (message?.type === "ts-parts") {
+    const urls = message.urls;
+    if (storeLeavesOut(sender.tab?.url) || storeLeavesOut(sender.url) || !Array.isArray(urls) ||
+        urls.length < 2 || urls.length > 512 || urls.some(u => !/^https?:/i.test(u) || storeLeavesOut(u))) {
+      reply({ ok: false });
+      return false;
+    }
+    sendNative({ type: "tsParts", urls, referrer: message.referrer, title: (message.title || "video").slice(0, 100),
+                 userAgent: navigator.userAgent }).then(reply).catch(() => reply({ ok: false }));
+    return true;
+  }
   if (!message || !["video", "media-file"].includes(message.type)) return false;
   const storeId = message.storeId ?? (sender.tab && sender.tab.cookieStoreId);
   const hand = message.type === "video" ? handOffVideo : handOff;
-  hand({ url: message.url, referrer: message.referrer, storeId, choice: message.choice })
+  const target = { url: message.url, referrer: message.referrer, storeId, choice: message.choice };
+  const request = message.type === "video" && message.tabId != null && !sender.tab
+    ? videoInFrame({ id: message.tabId, url: message.url }, 0, target) : Promise.resolve(target);
+  request.then(hand)
     .then((ok) => reply({ ok }))
     .catch((err) => reply({ ok: false, error: String(err) }));
   return true; // answering asynchronously

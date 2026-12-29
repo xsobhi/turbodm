@@ -72,7 +72,7 @@ api.tabs.query({ active: true, currentWindow: true }).then(async ([tab]) => {
 });
 
 $("video").addEventListener("click", async () => {
-  const answer = await api.runtime.sendMessage({ type: "video", url: page.url, storeId: page.cookieStoreId });
+  const answer = await api.runtime.sendMessage({ type: "video", url: page.url, tabId: page.id, storeId: page.cookieStoreId });
   if (answer && answer.ok) {
     window.close();
   } else {

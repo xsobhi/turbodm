@@ -325,7 +325,12 @@
     }
     menu.open(box, what, side, (choice) => {
       box.classList.remove("open");
-      send(choice ? { ...what, choice } : what);
+      if (choice === "ts-parts") {
+        send({ type: "ts-parts", urls: what.parts, referrer: location.href, title: document.title });
+      } else {
+        const { parts, ...target } = what;
+        send(choice ? { ...target, choice } : target);
+      }
     });
   }
 

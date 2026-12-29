@@ -5,6 +5,7 @@
 //! or the sound as MP3. Streams in fragments (HLS…) are left to yt-dlp (download.rs).
 
 mod args;
+pub mod capture;
 mod direct;
 mod formats;
 mod fresh;
@@ -32,7 +33,7 @@ pub use names::{filename, remove_files};
 pub use place::{move_running, move_stopped};
 pub use probe::{forget, look_ahead, probe};
 pub use run::run;
-pub use sites::{is_video_site, is_web_page, is_youtube};
+pub use sites::{is_manifest, manifest_type, is_video_site, is_web_page, is_youtube};
 
 use super::segments::Segment;
 use super::task::TaskInfo;
@@ -43,6 +44,7 @@ use std::sync::Mutex;
 /// What's made of a video's parts once they're in.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Output {
+    Ts, // consecutive MPEG-TS segments observed by the browser
     #[default]
     Single, // one part, as it comes
     Mp4,    // video and sound joined (copied as they are, not re-encoded)
@@ -53,13 +55,14 @@ pub enum Output {
 
 impl Output {
     pub fn needs_ffmpeg(self) -> bool {
-        self != Output::Single
+        !matches!(self, Output::Single | Output::Ts)
     }
 
     /// The made file's extension (None: the part's own).
     pub fn ext(self) -> Option<&'static str> {
         match self {
             Output::Single => None,
+            Output::Ts => Some("ts"),
             Output::Mp4 => Some("mp4"),
             Output::WebM => Some("webm"),
             Output::Mkv => Some("mkv"),
@@ -85,7 +88,7 @@ pub struct Source {
 impl Source {
     /// A plain file TurboDM's connections can fetch (not a playlist of fragments).
     pub fn plain(&self) -> bool {
-        matches!(self.protocol.as_str(), "https" | "http") && self.url.starts_with("http")
+        matches!(self.protocol.as_str(), "https" | "http") && self.url.starts_with("http") && !is_manifest(&self.url)
     }
 }
 

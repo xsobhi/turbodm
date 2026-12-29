@@ -94,14 +94,21 @@ work while you're logged in keep working.
   TikTok, X, Vimeo, Bilibili, Reddit, Dailymotion, Twitch and the other sites
   [yt-dlp](https://github.com/yt-dlp/yt-dlp) knows (or any page with a `<video>`), the *Download video*
   dialog shows the video's title, its qualities with their sizes, and a format: MP4, WebM or MKV, or
-  the sound alone as MP3, M4A or Opus. yt-dlp only finds where the streams are; **TurboDM downloads
-  them itself**, on all its connections, with live progress, pause and resume (after a restart
-  too), then FFmpeg joins video and sound (copied, not re-encoded) or makes the MP3. Streams in
-  fragments (HLS) are left to yt-dlp. The extension adds *Download video with TurboDM* to pages,
-  links and videos, and the browser's cookies come along for sites that need you signed in.
-  On Windows TurboDM asks once to get its two free helpers, yt-dlp and FFmpeg (~100 MB), downloads
-  them like any file (checked against their releases' checksums) and keeps them up to date; Linux
-  uses yours (`sudo apt install yt-dlp ffmpeg`).
+  the sound alone as MP3, M4A or Opus. TurboDM downloads direct streams on multiple connections
+  and uses FFmpeg to join video and audio. For HLS it uses yt-dlp to fetch and retry fragments.
+  You can also paste an M3U8 or DASH playlist URL into *Add URL*.
+- **Stream detection** in browser extension 1.6.0. Start playback, then use the video button.
+  The extension looks for playlists in that frame, including streams with a blob player or a
+  playlist identified by its response type. When only consecutive numbered TS segments are
+  visible, *Save played TS parts (partial)* saves up to 512 observed parts as a partial clip.
+  Seeking can leave gaps. Reload the page and play continuously to capture a new sequence.
+  This fallback needs unencrypted MPEG-TS files accessible without cookies.
+- **Video helpers.** On Windows, TurboDM offers to install yt-dlp and FFmpeg. On Ubuntu you
+  can install them with `sudo apt install yt-dlp ffmpeg`. TurboDM checks downloaded helpers
+  against their release checksums and can replace a broken yt-dlp in its own data folder.
+  For YouTube, use a current Deno or Node.js runtime and restart TurboDM after installing it.
+  If YouTube requests sign-in, open the video in your signed-in browser and use the full
+  extension's video button.
 - **Queue** with a limit on simultaneous downloads, and a **global speed limit**.
 - **Scheduler**, like IDM's (Options → Scheduler; Preferences on Linux): start the queue at a set time on the days you
   tick, or once on a date; optionally stop it at another time (past midnight is fine), and sleep
@@ -116,9 +123,10 @@ work while you're logged in keep working.
   browser or the app): *Download status* with a live map of every connection's segment and a
   per-connection list, a *Speed limiter* for just that download, and *Options on completion* —
   open the file, or put the computer to sleep / shut it down (after a 30-second countdown you can
-  cancel). Once every part is in, the same window says it's *putting the parts together* (a
-  video's video and sound, joined by FFmpeg, with how far it is), then a **Download complete**
-  dialog follows: *Open*, *Open with…*, *Open folder* and *Close*, the file to drag anywhere.
+  cancel). If data stops arriving, the remaining time clears and *Waiting for data* appears.
+  A **Finishing download** window shows assembly or verification before **Download complete**.
+  Ordinary files are written in place, so this step can be very quick. For a merged video the
+  window follows FFmpeg progress when available.
 - Optional **clipboard catching** of download links, **desktop notifications**, **tray icon**
   (on Linux panels with a tray; otherwise closing the window minimizes it while downloading).
 - The installed TurboDM **starts with the computer in the notification area**, with no window
@@ -252,6 +260,8 @@ cookies for that site only when the site asks for them (YouTube) or from the sta
 
 ```sh
 cargo test --release     # unit tests + end-to-end engine tests against a local HTTP server
+node --test tests/streams.mjs  # browser stream detection
+python3 tests/hls.py target/release/turbodm  # local HLS and network stalls, needs yt-dlp, ffmpeg and ffprobe
 TURBODM_HOME=/tmp/tdm-test cargo test --release --test video -- --ignored --test-threads 1
                          # videos with yt-dlp and a real site (needs the network)
 ```

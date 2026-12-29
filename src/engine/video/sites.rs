@@ -27,10 +27,23 @@ pub fn is_youtube(url: &str) -> bool {
     site_of(url, &["youtube.com", "youtu.be", "youtube-nocookie.com"]).is_some()
 }
 
+/// A stream playlist, including signed addresses. A .ts file by itself is still a file.
+pub fn is_manifest(url: &str) -> bool {
+    let Ok(url) = reqwest::Url::parse(url) else { return false };
+    let path = url.path().to_ascii_lowercase();
+    matches!(url.scheme(), "http" | "https") && (path.ends_with(".m3u8") || path.ends_with(".mpd"))
+}
+
+pub fn manifest_type(content_type: &str) -> bool {
+    let kind = content_type.split(';').next().unwrap_or("").trim().to_ascii_lowercase();
+    matches!(kind.as_str(), "application/vnd.apple.mpegurl" | "application/x-mpegurl" |
+             "audio/mpegurl" | "audio/x-mpegurl" | "application/mpegurl" | "application/dash+xml")
+}
+
 /// A page of a site known for its videos. Any other page is looked at once its server says
 /// it's a web page (the Add dialog, link.rs).
 pub fn is_video_site(url: &str) -> bool {
-    url.starts_with("http") && site_of(url, &SITES).is_some() && !is_downloadable(&filename_from_url(url))
+    is_manifest(url) || (url.starts_with("http") && site_of(url, &SITES).is_some() && !is_downloadable(&filename_from_url(url)))
 }
 
 /// A web page, by its content type, rather than a file.
@@ -106,6 +119,17 @@ pub fn clean(url: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn playlists_and_segments() {
+        assert!(is_video_site("https://cdn.test/live.M3U8?sig=foo#x"));
+        assert!(is_manifest("https://cdn.test/presentation.mpd"));
+        assert!(manifest_type("Application/Vnd.Apple.MpegURL; charset=utf-8"));
+        assert!(manifest_type("application/dash+xml"));
+        assert!(!is_manifest("https://cdn.test/video.ts?next=a.m3u8"));
+        assert!(!is_manifest("file:///playlist.m3u8"));
+        assert!(!manifest_type("video/mp2t"));
+    }
 
     #[test]
     fn instagram_and_facebook_addresses() {

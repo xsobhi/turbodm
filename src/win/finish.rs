@@ -14,7 +14,16 @@ pub fn on_status(app: &Rc<App>, snap: Snapshot) {
         }
     }
     match snap.status {
-        Status::Completed => completed(app, snap),
+        Status::Completed => {
+            if app.progress.borrow().get(&snap.id).is_some_and(|p| p.assembly(&snap)) {
+                app.rt.spawn(async move {
+                    tokio::time::sleep(std::time::Duration::from_millis(1200)).await;
+                    super::post(move |app| completed(app, snap));
+                });
+            } else {
+                completed(app, snap);
+            }
+        }
         Status::Error => {
             if app.manager.settings().notify_complete {
                 let error = snap.error.clone().unwrap_or_default();
@@ -27,6 +36,7 @@ pub fn on_status(app: &Rc<App>, snap: Snapshot) {
 }
 
 fn completed(app: &Rc<App>, snap: Snapshot) {
+    if !app.manager.get(&snap.id).is_some_and(|s| s.status == Status::Completed) { return; }
     progress::close(app, &snap.id);
     // downloads with a progress window (now or earlier) get the dialog, like IDM
     let watched = app.on_done.borrow_mut().remove(&snap.id);

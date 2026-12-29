@@ -21,7 +21,7 @@ const TRIES: u32 = 5;
 pub(super) async fn run(task: &Task, shared: &Shared, cancel: &CancellationToken, mut exe: PathBuf)
                         -> Result<Option<PathBuf>, String> {
     task.set_status(Status::Downloading);
-    let (mut failures, mut updated) = (0, false);
+    let (mut failures, mut updated, mut repaired) = (0, false, false);
     loop {
         task.video.set_activity(None);
         task.set_joining(None);
@@ -30,6 +30,17 @@ pub(super) async fn run(task: &Task, shared: &Shared, cancel: &CancellationToken
             Err(_) if cancel.is_cancelled() => return Ok(None),
             Err(error) => error,
         };
+        if super::said::startup_failure(&error) {
+            if repaired { return Err(error); }
+            repaired = true;
+            task.video.set_activity(Some("Checking yt-dlp…"));
+            let client = shared.client();
+            exe = tokio::select! {
+                path = tools::repair(&client) => path.map_err(|why| format!("{error} Repair failed: {why}"))?,
+                _ = cancel.cancelled() => return Ok(None),
+            };
+            continue;
+        }
         if !updated && looks_outdated(&error) {
             updated = true;
             if let Ok(true) = tools::update(&shared.client(), true).await {
@@ -84,19 +95,25 @@ async fn run_once(task: &Task, shared: &Shared, exe: &Path, cancel: &Cancellatio
     command.arg("-P").arg(format!("home:{}", dir.display())).arg("-o").arg(format!("{}.%(ext)s", stem.replace('%', "%%")))
         .args(["--newline", "--progress", "--no-quiet", "--no-mtime", "--continue", "--progress-template", progress::TEMPLATE,
                "--print", progress::FILE_TEMPLATE, "--retries", "10", "--fragment-retries", "10"]);
+    // Never mark an incomplete video as successful when a segment is missing. yt-dlp
+    // saves a fragment checkpoint for --continue. Keep rate-limited transfers serial.
+    command.args(["--abort-on-unavailable-fragments", "--retry-sleep", "fragment:exp=1:8"]);
+    if limit.is_none() {
+        command.arg("--concurrent-fragments").arg(settings.connections.clamp(1, 4).to_string());
+    }
     if let Some(kib) = limit {
         command.arg("--limit-rate").arg((kib * 1024).to_string()); // (applies from the next start)
     }
     command.arg("--").arg(&url);
     let mut running = process::Running::spawn(command).map_err(|e| format!("yt-dlp doesn't start: {e}"))?;
-    let mut out = BufReader::new(running.child.stdout.take().expect("piped")).lines();
-    let mut err = BufReader::new(running.child.stderr.take().expect("piped")).lines();
+    let mut out = BufReader::new(running.child.stdout.take().expect("piped")).split(b'\n');
+    let mut err = BufReader::new(running.child.stderr.take().expect("piped")).split(b'\n');
     let mut tally = Tally::new(&job.parts);
     let (mut file, mut errors, mut err_open) = (None, String::new(), true);
     loop {
         tokio::select! {
-            line = out.next_line() => match line {
-                Ok(Some(line)) => match progress::parse(&line) {
+            line = out.next_segment() => match line {
+                Ok(Some(line)) => match progress::parse(&String::from_utf8_lossy(&line)) {
                     Line::Progress { format, done, total, finished } => {
                         tally.update(&format, done, total, finished);
                         task.video.set_parts(tally.segments());
@@ -113,14 +130,18 @@ async fn run_once(task: &Task, shared: &Shared, exe: &Path, cancel: &Cancellatio
                         task.video.set_activity(Some("Putting the video and sound together…"));
                         task.set_joining(Some(1.0));
                     }
+                    Line::Finalizing => {
+                        task.video.set_activity(Some("Finalizing the video…"));
+                        task.set_joining(Some(1.0));
+                    }
                     Line::File(path) => file = Some(path),
                     Line::Other => {}
                 },
                 _ => break, // yt-dlp is done
             },
-            line = err.next_line(), if err_open => match line {
+            line = err.next_segment(), if err_open => match line {
                 Ok(Some(line)) => {
-                    errors.push_str(&line);
+                    errors.push_str(&String::from_utf8_lossy(&line));
                     errors.push('\n');
                 }
                 _ => err_open = false,
@@ -132,8 +153,8 @@ async fn run_once(task: &Task, shared: &Shared, exe: &Path, cancel: &Cancellatio
         }
     }
     // the last of its complaints, then how it ended
-    while let Ok(Ok(Some(line))) = tokio::time::timeout(Duration::from_secs(2), err.next_line()).await {
-        errors.push_str(&line);
+    while let Ok(Ok(Some(line))) = tokio::time::timeout(Duration::from_secs(2), err.next_segment()).await {
+        errors.push_str(&String::from_utf8_lossy(&line));
         errors.push('\n');
     }
     let status = tokio::select! {
@@ -147,7 +168,7 @@ async fn run_once(task: &Task, shared: &Shared, exe: &Path, cancel: &Cancellatio
         return Err(error_of(&errors).unwrap_or_else(|| format!("yt-dlp stopped ({status})")));
     }
     let path = file.unwrap_or_else(|| dir.join(&name));
-    if !path.is_file() {
+    if !path.metadata().is_ok_and(|m| m.is_file() && m.len() > 0) {
         return Err("yt-dlp finished, but the video isn't there".into());
     }
     Ok(Some(path))

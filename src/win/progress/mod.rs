@@ -3,6 +3,7 @@
 //! it's done. Hide (or minimize) tucks it away: an icon in the notification area brings it back
 //! (queue.rs).
 
+mod assembly;
 mod details;
 mod info;
 mod options;
@@ -22,6 +23,7 @@ use windows::Win32::Foundation::HWND;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 pub struct ProgressWindow {
+    assembly: std::cell::RefCell<Option<assembly::Assembly>>,
     id: String,
     pub window: Rc<Window>,
     info: Info,
@@ -133,7 +135,7 @@ pub fn open(app: &Rc<App>, id: &str) {
         }
     });
     wnd::center(window.hwnd());
-    let pw = ProgressWindow { id: id.to_string(), window, info, bar, details, toggle };
+    let pw = ProgressWindow { assembly: Default::default(), id: id.to_string(), window, info, bar, details, toggle };
     pw.refresh(&app.manager);
     pw.window.show();
     app.progress.borrow_mut().insert(id.to_string(), pw);

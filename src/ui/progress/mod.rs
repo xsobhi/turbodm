@@ -3,6 +3,7 @@
 //! speed limiter and what to do when done; Hide puts it under the downloads' icon in the
 //! notification area (queue.rs).
 
+mod assembly;
 mod details;
 mod options;
 mod segment_bar;
@@ -19,6 +20,7 @@ const WIDTH: i32 = 640;
 const PAD: i32 = 16;
 
 pub struct ProgressWindow {
+    assembly: std::cell::RefCell<Option<assembly::Assembly>>,
     id: String,
     pub window: gtk::Window,
     title: gtk::Label,
@@ -152,7 +154,7 @@ pub fn open(ctx: &Rc<Ctx>, id: &str) {
                 }
         });
     });
-    let pw = ProgressWindow { id: id.to_string(), window, title: d.title, rows, overall, details, toggle };
+    let pw = ProgressWindow { assembly: Default::default(), id: id.to_string(), window, title: d.title, rows, overall, details, toggle };
     pw.refresh(&ctx.manager);
     pw.window.present();
     ctx.progress.borrow_mut().insert(id.to_string(), pw);
@@ -169,6 +171,7 @@ impl ProgressWindow {
     /// Update from the engine; false when the download no longer exists.
     pub fn refresh(&self, manager: &Manager) -> bool {
         let Some(s) = manager.get(&self.id) else { return false };
+        self.assembly(&s);
         let downloaded = match s.progress {
             Some(p) => format!("{} ({:.2}%)", human_size(Some(s.downloaded)), p * 100.0),
             None => human_size(Some(s.downloaded)),

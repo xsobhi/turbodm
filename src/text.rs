@@ -93,6 +93,7 @@ pub fn eta_text(s: &Snapshot) -> String {
     if s.joining.is_some() {
         return String::new();
     }
+    if s.waiting { return "—".into(); }
     match (s.status, human_eta(s.eta)) {
         (Status::Downloading, eta) if eta.is_empty() => "Unknown".into(),
         (_, eta) => eta,
@@ -200,6 +201,26 @@ pub fn with_ext(name: &str, ext: &str) -> String {
         _ => name,
     };
     format!("{stem}.{ext}")
+}
+
+/// The final window reports what the engine actually knows. Ranged downloads
+/// already wrote in place, so a fast flush can finish between two UI refreshes.
+pub fn assembly(s: &Snapshot) -> (String, String, f64) {
+    let saved = s.status == Status::Completed;
+    let heading = if saved {
+        if s.video.is_some() { "Video saved" } else if s.segments.len() > 1 { "Parts assembled" } else { "File saved" }
+    } else {
+        joining_text(s)
+    };
+    let fraction = if saved { 1.0 } else { s.joining.unwrap_or(1.0) };
+    let detail = if fraction < 1.0 {
+        format!("{:.0}%", 100.0 * fraction)
+    } else if s.segments.len() > 1 {
+        format!("{} parts  ·  {}", s.segments.len(), human_size(Some(s.downloaded)))
+    } else {
+        human_size(Some(s.downloaded))
+    };
+    (heading.into(), detail, fraction)
 }
 
 #[cfg(test)]

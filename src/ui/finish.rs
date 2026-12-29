@@ -15,7 +15,14 @@ pub use turbodm::power::OnDone;
 
 pub fn on_status(ctx: &Rc<Ctx>, snap: Snapshot) {
     match snap.status {
-        Status::Completed => completed(ctx, snap),
+        Status::Completed => {
+            if ctx.progress.borrow().get(&snap.id).is_some_and(|p| p.assembly(&snap)) {
+                let c = ctx.clone();
+                glib::timeout_add_local_once(std::time::Duration::from_millis(1200), move || completed(&c, snap));
+            } else {
+                completed(ctx, snap);
+            }
+        }
         Status::Error => {
             if ctx.manager.settings().notify_complete {
                 let body = format!("{}\n{}", snap.filename, snap.error.clone().unwrap_or_default());
@@ -28,6 +35,7 @@ pub fn on_status(ctx: &Rc<Ctx>, snap: Snapshot) {
 }
 
 fn completed(ctx: &Rc<Ctx>, snap: Snapshot) {
+    if !ctx.manager.get(&snap.id).is_some_and(|s| s.status == Status::Completed) { return; }
     progress::close(ctx, &snap.id);
     // downloads with a progress window (now or earlier) get the dialog, like IDM
     let watched = ctx.on_done.borrow_mut().remove(&snap.id);

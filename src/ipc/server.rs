@@ -92,6 +92,9 @@ async fn handle(stream: impl AsyncRead + AsyncWrite, to_ui: async_channel::Sende
     let reply = match serde_json::from_str::<Message>(line.trim()) {
         Ok(Message::Ping) => Reply::ok(),
         Ok(ask @ Message::VideoQualities { .. }) => qualities::answer(shared, &to_ui, ask).await,
+        Ok(Message::TsParts { ref urls, ref title, ref referrer, ref user_agent })
+            if crate::engine::video::capture::request(urls, title, referrer, user_agent).is_none() =>
+                Reply::error("Expected consecutive TS parts from the same stream"),
         Ok(message) => match to_ui.send(message).await {
             Ok(()) => Reply::ok(),
             Err(_) => Reply::error("TurboDM is shutting down"),

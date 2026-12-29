@@ -9,6 +9,7 @@ mod ytdlp;
 
 pub use ffmpeg::{fetch_ffmpeg, ffmpeg, ffmpeg_exe, update_ffmpeg, CAN_FETCH_FFMPEG, NO_FFMPEG};
 pub use setup::{helpers, incoming, install, missing, Helper};
+pub(crate) use ytdlp::repair;
 pub use ytdlp::{update, yt_dlp, yt_dlp_now};
 
 use crate::config::{data_dir, own_user_agent};

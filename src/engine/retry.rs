@@ -49,12 +49,7 @@ pub async fn sleep(wait: Duration, cancel: &CancellationToken) -> bool {
 /// A refusal (401/403) is asked again too, twice, a moment later: a download the browser hands
 /// over arrives while the browser's own request for it is still open (it's cancelled only once
 /// TurboDM has the link), and file hosts that allow one connection per link refuse a second.
-pub async fn probe(client: &reqwest::Client, url: &str, headers: &Headers, retries: u32,
-                   cancel: &CancellationToken) -> Result<Option<ProbeInfo>, FetchError> {
-    Ok(probe_keeping(client, url, headers, retries, cancel).await?.map(|(info, _)| info))
-}
-
-/// `probe`, with the server's answer when it sent the whole file (`http::probe_keeping`).
+/// Keep the response when the server sent the whole file.
 pub async fn probe_keeping(client: &reqwest::Client, url: &str, headers: &Headers, retries: u32,
                            cancel: &CancellationToken)
                            -> Result<Option<(ProbeInfo, Option<reqwest::Response>)>, FetchError> {

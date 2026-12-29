@@ -14,7 +14,8 @@ use std::time::{Duration, Instant};
 /// video played) is what the dialog gets when asked, at once or as soon as it's done. Kept 10
 /// minutes (the addresses inside last hours); failures aren't kept.
 type Look = Arc<tokio::sync::OnceCell<Result<VideoInfo, String>>>;
-static LOOKS: LazyLock<Mutex<HashMap<String, (Instant, Look)>>> = LazyLock::new(Default::default);
+type LookKey = (String, u64);
+static LOOKS: LazyLock<Mutex<HashMap<LookKey, (Instant, Look)>>> = LazyLock::new(Default::default);
 const KEEP: Duration = Duration::from_secs(600);
 
 /// YouTube works best without the browser's cookies (with them yt-dlp must use pickier
@@ -28,10 +29,16 @@ fn cookies_first(url: &str) -> bool {
 /// they didn't do), and with the latest yt-dlp when it looks out of date.
 pub async fn probe(client: &reqwest::Client, url: &str, headers: &Headers, timeout: u64) -> Result<VideoInfo, String> {
     let url = &sites::clean(url);
+    // A peek in a different browser container must not supply this request's signed streams.
+    use std::hash::BuildHasher;
+    static HASH: LazyLock<std::collections::hash_map::RandomState> = LazyLock::new(Default::default);
+    let key = (url.clone(), HASH.hash_one((&headers.cookies, &headers.referrer, &headers.user_agent)));
     let look = {
         let mut looks = LOOKS.lock().unwrap();
         looks.retain(|_, (at, _)| at.elapsed() < KEEP);
-        looks.entry(url.to_string()).or_insert_with(|| (Instant::now(), Look::default())).1.clone()
+        // Avoid keeping a browser-started instance alive for a cancelled probe.
+        looks.retain(|_, (_, look)| look.initialized() || Arc::strong_count(look) > 1);
+        looks.entry(key.clone()).or_insert_with(|| (Instant::now(), Look::default())).1.clone()
     };
     let found = look.get_or_init(|| async {
         let started = Instant::now();
@@ -41,7 +48,10 @@ pub async fn probe(client: &reqwest::Client, url: &str, headers: &Headers, timeo
         found
     }).await.clone();
     if found.is_err() {
-        forget(url); // (the next ask tries again)
+        let mut looks = LOOKS.lock().unwrap();
+        if looks.get(&key).is_some_and(|(_, current)| Arc::ptr_eq(current, &look)) {
+            looks.remove(&key);
+        }
     }
     found
 }
@@ -61,16 +71,18 @@ pub fn look_ahead(shared: &crate::engine::Shared, rt: &tokio::runtime::Handle, u
 
 /// A page is being looked at.
 pub(super) fn looking() -> bool {
-    LOOKS.lock().unwrap().values().any(|(_, look)| !look.initialized())
+    LOOKS.lock().unwrap().values().any(|(_, look)| !look.initialized() && Arc::strong_count(look) > 1)
 }
 
 /// Look at the page afresh next time (its addresses expired).
 pub fn forget(url: &str) {
-    LOOKS.lock().unwrap().remove(&sites::clean(url));
+    let url = sites::clean(url);
+    LOOKS.lock().unwrap().retain(|key, _| key.0 != url);
 }
 
 async fn look_at(client: &reqwest::Client, url: &str, headers: &Headers, timeout: u64) -> Result<VideoInfo, String> {
     let mut exe = tools::yt_dlp(client).await?;
+    let mut repaired = false;
     let has_cookies = headers.cookies.is_some();
     let mut cookies = cookies_first(url) && has_cookies;
     let (mut with, mut without) = (false, false); // tried with the browser's cookies, without them
@@ -83,6 +95,10 @@ async fn look_at(client: &reqwest::Client, url: &str, headers: &Headers, timeout
                 info.with_cookies = cookies;
                 return Ok(info);
             }
+            Err(e) if !repaired && super::said::startup_failure(&e) => {
+                repaired = true;
+                exe = tools::repair(client).await.map_err(|why| format!("{e} Repair failed: {why}"))?;
+            }
             Err(e) if has_cookies && !with && wants_sign_in(&e) => cookies = true,
             // (as anyone would see it: the browser's sign-in may be what the site turned down)
             Err(e) if cookies && !without && cookies_may_be_why(&e) => cookies = false,
@@ -91,8 +107,10 @@ async fn look_at(client: &reqwest::Client, url: &str, headers: &Headers, timeout
             Err(e) if !updated && looks_outdated(&e) => {
                 updated = true;
                 (with, without) = (false, false); // (each way again, with the new one)
-                if tools::update(client, true).await != Ok(true) {
-                    return failed(e);
+                match tools::update(client, true).await {
+                    Ok(true) => {}
+                    Ok(false) => return failed(e),
+                    Err(why) => return failed(format!("{e} (yt-dlp update failed: {why})")),
                 }
                 let Some(new) = tools::yt_dlp_now() else { return failed(e) };
                 exe = new;
@@ -115,9 +133,9 @@ async fn probe_once(exe: &Path, url: &str, headers: &Headers, cookies: bool, tim
         let output = async { if let Some(s) = &mut stdout { s.read_to_end(&mut out).await.map(|_| ()) } else { Ok(()) } };
         let said = async {
             if let Some(s) = &mut stderr {
-                let mut lines = BufReader::new(s).lines();
-                while let Ok(Some(line)) = lines.next_line().await {
-                    err.push_str(&line);
+                let mut lines = BufReader::new(s).split(b'\n');
+                while let Ok(Some(line)) = lines.next_segment().await {
+                    err.push_str(&String::from_utf8_lossy(&line));
                     err.push('\n');
                 }
             }

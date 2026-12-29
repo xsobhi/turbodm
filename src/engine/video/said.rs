@@ -14,6 +14,12 @@ pub(super) fn wants_sign_in(error: &str) -> bool {
         .iter().any(|w| e.contains(w))
 }
 
+const START_FAILED: &str = "yt-dlp couldn't start";
+
+pub(super) fn startup_failure(error: &str) -> bool {
+    error.starts_with(START_FAILED) || error.starts_with("yt-dlp doesn't start:")
+}
+
 /// yt-dlp itself may be out of date (sites change; yt-dlp follows within days).
 pub(super) fn looks_outdated(error: &str) -> bool {
     let e = error.to_ascii_lowercase();
@@ -40,11 +46,25 @@ fn hidden(error: &str) -> bool {
 
 /// yt-dlp's last "ERROR: …" line, in a few plain words.
 pub(super) fn error_of(stderr: &str) -> Option<String> {
+    // The standalone launcher can fail before Python prints an ERROR line.
+    if stderr.lines().any(|l| {
+        let line = l.to_ascii_lowercase();
+        (line.starts_with("[pyi-") && line.contains("error")) || line.contains("fatal python error")
+            || line.contains("could not initialize python") || line.contains("failed to start embedded python")
+            || line.contains("failed to load python") || line.contains("failed to execute script 'yt-dlp'")
+            || line.contains("modulenotfounderror: no module named 'yt_dlp")
+    }) {
+        return Some(format!("{START_FAILED}. Check free space and access to the temporary folder."));
+    }
     // an option it doesn't know (an old yt-dlp, such as a distribution's) is said otherwise
     if let Some(usage) = stderr.lines().find(|l| l.contains("error: no such option")) {
         return Some(usage.trim().to_string());
     }
     let line = stderr.lines().rev().find(|l| l.starts_with("ERROR:"))?;
+    if (stderr.contains("No supported JavaScript runtime") || stderr.contains("No JavaScript runtime"))
+        && (line.contains("format") || line.contains("challenge")) {
+        return Some("YouTube needs a JavaScript runtime. Install current Deno or Node.js and restart TurboDM.".into());
+    }
     let mut text = line.trim_start_matches("ERROR:").trim();
     // "[youtube] Z4C82eyhwgU: Sign in…" → "Sign in…"
     if text.starts_with('[')
@@ -104,6 +124,11 @@ mod tests {
 
     #[test]
     fn reads_yt_dlp_errors() {
+        assert!(startup_failure(&error_of("[PYI-233:ERROR] Failed to load Python shared library").unwrap()));
+        assert!(!startup_failure(&error_of("ERROR: Video unavailable").unwrap()));
+        // Windows cp1252 quote in a message written by a helper on stderr.
+        let line = b"ERROR: [youtube] abc: Sign in to confirm you\x92re not a bot";
+        assert!(wants_sign_in(&error_of(&String::from_utf8_lossy(line)).unwrap()));
         let bot = "WARNING: [youtube] No title found\nERROR: [youtube] Z4C82eyhwgU: Sign in to confirm you’re not \
                    a bot. Use --cookies-from-browser or --cookies for the authentication. See  https://github.com/x";
         let message = error_of(bot).unwrap();

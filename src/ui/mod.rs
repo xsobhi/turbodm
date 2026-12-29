@@ -212,6 +212,11 @@ fn listen_ipc(ctx: &Rc<Ctx>, rx: async_channel::Receiver<Message>) {
                         ctx.handle_download(req, silent);
                     }
                 }
+                Message::TsParts { urls, title, referrer, user_agent } => {
+                    if let Some(req) = turbodm::engine::video::capture::request(&urls, &title, &referrer, &user_agent) {
+                        ctx.handle_download(req, true);
+                    }
+                }
                 Message::VideoPeek { url, referrer, cookies, user_agent } => {
                     let headers = turbodm::engine::http::Headers { user_agent, referrer, cookies, extra: vec![] };
                     turbodm::engine::video::look_ahead(&ctx.manager.shared, &ctx.rt, url, headers);

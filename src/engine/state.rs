@@ -97,6 +97,7 @@ pub struct Snapshot {
     pub progress: Option<f64>,
     pub speed: f64,
     pub eta: Option<f64>,
+    pub waiting: bool, // no data over several seconds while downloading
     pub status: Status,
     pub error: Option<String>,
     pub resumable: bool,
@@ -122,6 +123,7 @@ pub fn snapshot(task: &Task) -> Snapshot {
     let downloaded = task.downloaded();
     let speed = task.speed();
     let eta = task.eta();
+    let waiting = task.waiting();
     let torrent = task.is_torrent().then(|| task.torrent.lock().unwrap().clone());
     let map = task.segments.lock().unwrap().clone();
     let (mut segments, active_connections) = match &map {
@@ -142,6 +144,9 @@ pub fn snapshot(task: &Task) -> Snapshot {
         None => "(connecting…)".into(),
     });
     // a torrent's connections are its peers
+    let joining = task.joining().filter(|_| info.status.is_active());
+    let receiving = info.status == Status::Downloading && joining.is_none();
+    let waiting = waiting && receiving;
     let peers = torrent.as_ref().map(|t| t.peers);
     let progress = match (info.size, info.status) {
         (Some(size), _) if size > 0 => Some(downloaded as f64 / size as f64),
@@ -159,7 +164,8 @@ pub fn snapshot(task: &Task) -> Snapshot {
         downloaded,
         progress,
         speed,
-        eta,
+        eta: eta.filter(|_| receiving),
+        waiting,
         status: info.status,
         error: info.error.clone(),
         resumable: info.resumable || torrent.is_some(),
@@ -171,8 +177,11 @@ pub fn snapshot(task: &Task) -> Snapshot {
         completed: info.completed,
         content_type: info.content_type.clone(),
         video: info.video.as_ref().map(|v| v.quality.clone()),
-        activity: task.video.activity(),
-        joining: task.joining().filter(|_| info.status.is_active()),
+        activity: task.video.activity().or_else(|| {
+            waiting.then_some(
+                if torrent.is_some() { "Waiting for peers…" } else { "Waiting for data…" })
+        }),
+        joining,
         by_ytdlp: info.video.as_ref().is_some_and(|v| v.by_ytdlp),
         torrent,
         missing: info.status == Status::Completed && task.missing.load(std::sync::atomic::Ordering::Relaxed),

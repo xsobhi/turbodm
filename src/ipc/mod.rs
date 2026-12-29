@@ -49,6 +49,8 @@ pub enum Message {
         #[serde(default)]
         choice: Option<String>,
     },
+    /// An explicit request for a partial clip from contiguous MPEG-TS segments.
+    TsParts { urls: Vec<String>, title: String, referrer: String, user_agent: String },
     /// A video playing in the browser: look at its page now, so its qualities are ready when
     /// it's asked for (1.9.1; only for a TurboDM already running, which an older one ignores).
     VideoPeek {

@@ -150,10 +150,50 @@ pub struct Task {
     pub missing: AtomicBool,
     /// Its parts all in, being put together into its finished file (not saved): how far, 0 to 1.
     joining: Mutex<Option<f64>>,
-    samples: Mutex<VecDeque<(Instant, u64)>>,
-    speed: Mutex<f64>,
-    /// The speed averaged over ~5 s (time left goes by it: steadier than the 2-second speed).
-    steady: Mutex<f64>,
+    meter: Mutex<Meter>,
+}
+
+/// Keep speed, the ETA average and the time of the last byte in a single sample window.
+#[derive(Default)]
+struct Meter {
+    samples: VecDeque<(Instant, u64)>,
+    last_change: Option<Instant>,
+    speed: f64,
+    steady: f64,
+    waiting: bool,
+}
+
+impl Meter {
+    fn sample(&mut self, now: Instant, total: u64) {
+        let previous = self.samples.back().map(|&(_, bytes)| bytes);
+        if previous.is_some_and(|bytes| total < bytes) {
+            *self = Self::default(); // stream restarted
+        }
+        if previous != Some(total) {
+            self.last_change = Some(now);
+        }
+        let idle = now.saturating_duration_since(self.last_change.unwrap_or(now));
+        self.waiting = idle.as_secs() >= 4;
+        self.samples.push_back((now, total));
+        while self.samples.len() > 2 && now.duration_since(self.samples[0].0).as_secs_f64() > 2.0 {
+            self.samples.pop_front();
+        }
+        let (start, bytes) = self.samples[0];
+        let elapsed = now.duration_since(start).as_secs_f64();
+        self.speed = if elapsed > 0.0 && idle.as_secs() < 2 { (total - bytes) as f64 / elapsed } else { 0.0 };
+        // Never decay towards an infinitesimal speed on a dead connection. The first
+        // bytes back start a fresh estimate, independent of how long the outage lasted.
+        if self.speed == 0.0 {
+            self.steady = 0.0;
+            if idle.as_secs() >= 2 {
+                self.samples.drain(..self.samples.len() - 1);
+            }
+        } else if self.steady == 0.0 {
+            self.steady = self.speed;
+        } else {
+            self.steady += (self.speed - self.steady) * 0.02;
+        }
+    }
 }
 
 impl Task {
@@ -172,9 +212,7 @@ impl Task {
             torrent: Mutex::new(TorrentView::default()),
             missing: AtomicBool::new(false),
             joining: Mutex::new(None),
-            samples: Mutex::new(VecDeque::new()),
-            speed: Mutex::new(0.0),
-            steady: Mutex::new(0.0),
+            meter: Mutex::default(),
         })
     }
 
@@ -227,37 +265,34 @@ impl Task {
     }
 
     pub fn speed(&self) -> f64 {
-        *self.speed.lock().unwrap()
+        self.meter.lock().unwrap().speed
+    }
+
+    pub fn waiting(&self) -> bool {
+        self.meter.lock().unwrap().waiting
     }
 
     /// Update the speed from a 2-second sliding window (called 10 times a second).
     pub fn tick(&self, now: Instant) {
         let total = self.transferred();
-        let mut samples = self.samples.lock().unwrap();
-        samples.push_back((now, total));
-        while samples.len() > 2 && now.duration_since(samples[0].0).as_secs_f64() > 2.0 {
-            samples.pop_front();
-        }
-        let (t0, b0) = samples[0];
-        let elapsed = now.duration_since(t0).as_secs_f64();
-        let downloading = self.status() == Status::Downloading;
-        let speed = if downloading && elapsed > 0.0 { (total - b0.min(total)) as f64 / elapsed } else { 0.0 };
-        *self.speed.lock().unwrap() = speed;
-        let mut steady = self.steady.lock().unwrap();
-        // an exponential average over ~5 s of ticks (from the first speed seen, not from 0)
-        *steady = if !downloading { 0.0 } else if *steady == 0.0 { speed } else { *steady + (speed - *steady) * 0.02 };
-        drop(steady);
+        let downloading = self.status() == Status::Downloading && self.joining().is_none();
+        let speed = {
+            let mut meter = self.meter.lock().unwrap();
+            if downloading {
+                meter.sample(now, total);
+            } else {
+                *meter = Meter::default();
+            }
+            meter.speed
+        };
         if let Some(map) = self.segments.lock().unwrap().as_ref() {
             map.set_speed(speed / map.active_count().max(1) as f64);
-        }
-        if !downloading {
-            samples.clear(); // start a fresh window when downloading resumes
         }
     }
 
     pub fn eta(&self) -> Option<f64> {
         let size = self.info.lock().unwrap().size?;
-        let speed = *self.steady.lock().unwrap();
+        let speed = self.meter.lock().unwrap().steady;
         (speed > 0.0).then(|| size.saturating_sub(self.downloaded()) as f64 / speed)
     }
 
@@ -273,5 +308,28 @@ impl Task {
 
     pub fn pause(&self) {
         self.cancel.lock().unwrap().cancel();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    #[test]
+    fn outage_clears_the_estimate_until_data_returns() {
+        let mut m = Meter::default();
+        let start = Instant::now();
+        for i in 0..=100 {
+            m.sample(start + Duration::from_millis(i * 100), 100 * i.min(20));
+            if i == 20 { assert!((m.steady - 1000.0).abs() < 0.1); }
+            if i >= 40 { assert_eq!((m.speed, m.steady), (0.0, 0.0)); }
+            assert_eq!(m.waiting, i >= 60);
+        }
+        m.sample(start + Duration::from_millis(10100), 2050);
+        assert!(!m.waiting);
+        assert!((m.steady - 500.0).abs() < 0.1);
+        m.sample(start + Duration::from_millis(10200), 0);
+        assert_eq!(m.steady, 0.0);
     }
 }

@@ -12,7 +12,7 @@ use tokio::io::AsyncReadExt;
 use tokio_util::sync::CancellationToken;
 
 /// Make the file from the parts. None: paused meanwhile (the parts stay; it's made on resume).
-pub(super) async fn make(task: &Task, cancel: &CancellationToken) -> Result<Option<PathBuf>, String> {
+pub(super) async fn make(task: &std::sync::Arc<Task>, cancel: &CancellationToken) -> Result<Option<PathBuf>, String> {
     let (dir, name, job) = {
         let info = task.info.lock().unwrap();
         task.video.set_making(); // (locked: the add dialog doesn't move the parts from here on)
@@ -23,6 +23,12 @@ pub(super) async fn make(task: &Task, cancel: &CancellationToken) -> Result<Opti
     let target = if target.exists() { unique_path(&target) } else { target };
     let output = job.output();
     task.set_joining(Some(0.0)); // (the download window says the parts are being put together)
+    if output == Output::Ts {
+        task.video.set_activity(Some("Joining TS parts…"));
+        let (task, cancel) = (task.clone(), cancel.clone());
+        return tokio::task::spawn_blocking(move || super::capture::join(&task, &cancel, &parts, target))
+            .await.map_err(|e| e.to_string())?;
+    }
     let Some(ext) = output.ext() else {
         let part = parts.first().ok_or("Nothing was downloaded")?;
         std::fs::rename(part, &target).map_err(|e| format!("Cannot rename the file: {e}"))?;

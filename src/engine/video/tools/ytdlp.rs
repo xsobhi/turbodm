@@ -4,7 +4,6 @@
 
 use super::setup::{size_of, Helper};
 use super::{checksum_for, dir, download, get, on_path, EXE};
-use crate::config::own_user_agent;
 use crate::engine::task::unix_now;
 use std::path::{Path, PathBuf};
 
@@ -75,33 +74,56 @@ fn due(secs: u64) -> bool {
 /// Get the latest yt-dlp if ours is older (or we use the system's, which just failed: `failed`).
 /// True when a newer one was installed.
 pub async fn update(client: &reqwest::Client, failed: bool) -> Result<bool, String> {
+    let _one = FETCHING.lock().await;
     let ours = own().is_file();
-    if ours && !due(if failed { RETRY_UPDATE_AFTER } else { UPDATE_EVERY }) {
+    if (ours && !due(if failed { RETRY_UPDATE_AFTER } else { UPDATE_EVERY })) || (!ours && !failed) {
         return Ok(false);
     }
-    if !ours && !failed {
-        return Ok(false); // the system's: updated with the system
-    }
-    let _one = FETCHING.lock().await;
-    let (tag, _) = latest_sums(client).await?;
-    let _ = std::fs::write(checked_file(), unix_now().to_string());
+    let (tag, sums) = latest_sums(client).await?;
     let installed = std::fs::read_to_string(version_file()).unwrap_or_default();
     if ours && installed.trim() == tag {
+        let _ = std::fs::write(checked_file(), unix_now().to_string());
         return Ok(false);
     }
-    fetch(client).await.map(|_| true)
+    fetch_release(client, &tag, &sums).await.map(|_| true)
+}
+
+/// A helper can be unlaunchable even if its version stamp says it is current.
+/// Retry the actual executable after any concurrent update. Only replace a broken
+/// copy, never write to the system installation.
+pub(crate) async fn repair(client: &reqwest::Client) -> Result<PathBuf, String> {
+    let _one = FETCHING.lock().await;
+    if let Some(exe) = yt_dlp_now() {
+        let mut command = super::super::process::command(&exe);
+        command.args(["--ignore-config", "--version"]);
+        if let Ok(Ok(out)) = tokio::time::timeout(std::time::Duration::from_secs(15), command.output()).await
+            && out.status.success() && !out.stdout.is_empty() {
+            return Ok(exe);
+        }
+    }
+    fetch(client).await?;
+    Ok(own())
+}
+
+fn release_tag(location: &str) -> Option<String> {
+    let tag = location.split_once("/releases/tag/")?.1.trim_end_matches('/');
+    (!tag.is_empty() && tag.bytes().all(|b| b.is_ascii_digit() || b == b'.')).then(|| tag.to_owned())
 }
 
 /// The latest release's name ("2026.08.19") and its SHA2-256SUMS.
 async fn latest_sums(client: &reqwest::Client) -> Result<(String, String), String> {
-    // GitHub sends …/releases/latest on to …/releases/tag/<tag>: that first answer is enough
-    let lost = || "yt-dlp's latest release can't be found".to_string();
-    let first = reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()).build().map_err(|e| e.to_string())?;
-    let resp = first.head(format!("{RELEASES}/latest")).header("User-Agent", own_user_agent()).send().await
-        .map_err(|e| e.to_string())?;
-    let location = resp.headers().get(reqwest::header::LOCATION).and_then(|l| l.to_str().ok()).ok_or_else(lost)?;
-    let tag = location.split("/releases/tag/").nth(1).map(|t| t.trim_end_matches('/')).filter(|t| !t.is_empty())
-        .ok_or_else(lost)?.to_string();
+    // A HEAD redirect can be missing (or filtered). A GET through the same bounded
+    // client as the download follows it. The API is a fallback, not a prerequisite.
+    let latest = get(client, &format!("{RELEASES}/latest")).await;
+    let tag = match latest.ok().and_then(|r| release_tag(r.url().as_str())) {
+        Some(tag) => tag,
+        None => {
+            let api = "https://api.github.com/repos/yt-dlp/yt-dlp/releases/latest";
+            let body = get(client, api).await?.text().await.map_err(|e| e.to_string())?;
+            let release: serde_json::Value = serde_json::from_str(&body).map_err(|e| e.to_string())?;
+            release["html_url"].as_str().and_then(release_tag).ok_or("Cannot find the latest yt-dlp release")?
+        }
+    };
     let sums = get(client, &format!("{RELEASES}/download/{tag}/SHA2-256SUMS")).await?
         .text().await.map_err(|e| e.to_string())?;
     Ok((tag, sums))
@@ -130,20 +152,44 @@ pub(super) fn install(fresh: &Path, tag: &str) -> Result<(), String> {
 
 async fn fetch(client: &reqwest::Client) -> Result<(), String> {
     let (tag, sums) = latest_sums(client).await?;
-    let expected = checksum_for(&sums, ASSET).ok_or("yt-dlp's release has no checksum for this system")?;
+    fetch_release(client, &tag, &sums).await
+}
+
+async fn fetch_release(client: &reqwest::Client, tag: &str, sums: &str) -> Result<(), String> {
+    let expected = checksum_for(sums, ASSET).ok_or("yt-dlp's release has no checksum for this system")?;
     let url = format!("{RELEASES}/download/{tag}/{ASSET}");
     let fresh = dir().join(format!("yt-dlp{EXE}.download"));
     download(client, &url, &fresh, &expected, None).await.map_err(|e| format!("Couldn't get yt-dlp: {e}"))?;
-    install(&fresh, &tag)
+    install(&fresh, tag)
 }
 
 /// Put `fresh` where `target` is. A running program can't be overwritten on Windows, but it
 /// can be renamed out of the way.
 fn replace(fresh: &Path, target: &Path) -> std::io::Result<()> {
-    let old = target.with_extension("old");
-    let _ = std::fs::remove_file(&old); // from last time (no longer running)
-    if target.exists() {
+    #[cfg(unix)]
+    return std::fs::rename(fresh, target); // atomic, even if it is running
+    #[cfg(windows)]
+    {
+        if !target.exists() {
+            return std::fs::rename(fresh, target);
+        }
+        let old = target.with_extension("old");
+        let _ = std::fs::remove_file(&old);
         std::fs::rename(target, &old)?;
+        if let Err(e) = std::fs::rename(fresh, target) {
+            let _ = std::fs::rename(old, target);
+            return Err(e);
+        }
+        Ok(())
     }
-    std::fs::rename(fresh, target)
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn release_redirect() {
+        assert_eq!(super::release_tag("https://github.com/yt-dlp/yt-dlp/releases/tag/2026.12.12/").as_deref(),
+                   Some("2026.12.12"));
+        assert!(super::release_tag("/releases/tag/other/path").is_none());
+    }
 }

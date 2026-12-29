@@ -135,7 +135,9 @@ impl Manager {
         }
         (info.referrer, info.cookies, info.user_agent) = (req.referrer, req.cookies, req.user_agent);
         info.checksum = req.checksum;
-        if let Some(job) = req.video {
+        if !is_torrent && req.video.is_none() && info.checksum.is_none() && super::video::is_manifest(&info.url) {
+            VideoJob::default().attach(&mut info);
+        } else if let Some(job) = req.video {
             job.attach(&mut info);
         }
         info.status = if req.start { Status::Queued } else { Status::Paused };

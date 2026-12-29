@@ -11,6 +11,12 @@ use std::path::{Path, PathBuf};
 pub fn move_running(task: &Task, name: &str, dir: &Path) -> bool {
     let mut info = task.info.lock().unwrap();
     let ytdlp = info.video.as_ref().is_some_and(|v| v.by_ytdlp) && info.status.is_active();
+    // No move needed. Stopping yt-dlp here used to interrupt a running HLS
+    // download (or FFmpeg merge) just for pressing Start in the dialog.
+    if info.directory == dir && info.filename.as_deref() == Some(name) {
+        info.category_base = None;
+        return true;
+    }
     if task.video.making() || ytdlp {
         return false;
     }

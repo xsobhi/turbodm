@@ -15,12 +15,16 @@ pub(super) fn look(url: &str, took: Duration, outcome: &Result<String, String>) 
         Ok(found) => ("found", found.as_str()),
         Err(why) => ("failed", why.as_str()),
     };
+    // Playlist query strings frequently contain short-lived access credentials.
+    let address = url.split(['?', '#']).next().unwrap_or(url);
+    let what = what.replace(url, address);
+    let url = address;
     let line = format!("{when}  {:.1} s  {how}  {url}  {}\n", took.as_secs_f64(), what.replace('\n', " "));
     let path = data_dir().join("video.log");
     if std::fs::metadata(&path).is_ok_and(|m| m.len() > MOST) {
         // keep the newer half
         if let Ok(text) = std::fs::read_to_string(&path) {
-            let half = text.len() / 2;
+            let half = text.floor_char_boundary(text.len() / 2);
             let cut = text[half..].find('\n').map_or(half, |i| half + i + 1);
             let _ = std::fs::write(&path, &text[cut..]);
         }

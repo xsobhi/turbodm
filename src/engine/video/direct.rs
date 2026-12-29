@@ -32,6 +32,7 @@ enum PartError {
 
 /// Download the parts not in yet, one after the other.
 pub(super) async fn run(task: &Arc<Task>, shared: &Shared, cancel: &CancellationToken) -> Result<Ending, String> {
+    let capture = task.info.lock().unwrap().video.as_ref().is_some_and(|job| job.output == super::Output::Ts);
     let mut asked = 0; // times fresh addresses were asked for
     loop {
         let sources = task.info.lock().unwrap().video.as_ref().map(|v| v.sources.clone()).unwrap_or_default();
@@ -50,6 +51,7 @@ pub(super) async fn run(task: &Arc<Task>, shared: &Shared, cancel: &Cancellation
         match part(task, shared, cancel, index).await {
             Ok(true) => {}
             Ok(false) => return Ok(Ending::Paused),
+            Err(PartError::Expired(why)) if capture => return Err(format!("TS part {} expired ({why})", index + 1)),
             Err(PartError::Expired(why)) if asked < 2 => {
                 if std::env::var_os("TURBODM_DEBUG").is_some() {
                     eprintln!("video: part {index} turned down ({why}): asking for fresh addresses");
@@ -118,8 +120,12 @@ async fn part(task: &Arc<Task>, shared: &Shared, cancel: &CancellationToken, ind
         return Ok(done(task, index, got)); // in already (TurboDM closed just as it finished)
     }
     let (client, settings) = (shared.client(), shared.settings());
-    let mut headers = headers_of(&source);
-    let probe = match super::super::retry::probe(&client, &source.url, &headers, settings.retries, cancel).await {
+    let mut headers = {
+        let info = task.info.lock().unwrap();
+        if info.video.as_ref().is_some_and(|job| job.output == super::Output::Ts) { info.headers() }
+        else { headers_of(&source) }
+    };
+    let (probe, first) = match super::super::retry::probe_keeping(&client, &source.url, &headers, settings.retries, cancel).await {
         Ok(Some(probe)) => probe,
         Ok(None) => return Ok(false), // paused
         Err(FetchError::Http(code @ (403 | 404 | 410), reason)) => return Err(PartError::Expired(format!("HTTP {code} {reason}"))),
@@ -168,7 +174,7 @@ async fn part(task: &Arc<Task>, shared: &Shared, cancel: &CancellationToken, ind
         limiters: [shared.limiter.clone(), task.limiter.clone()],
         cancel: cancel.child_token(), // a part's failure stops its connections, not the download
         live: AtomicUsize::new(count),
-        first: std::sync::Mutex::new(None),
+        first: std::sync::Mutex::new(first),
     });
     task.set_status(Status::Downloading);
     let result = pool::run(task, &ctx, count).await;

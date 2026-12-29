@@ -85,11 +85,16 @@ globalThis.__turbodmMenu ??= (() => {
       close(box);
       chosen(id);
     };
+    const partial = () => {
+      if (!what.parts) return;
+      menu.append(row(`Save ${what.parts.length} played TS parts (partial)`, 0, pick("ts-parts")));
+    };
     // a look taking long: said, with TurboDM's own window as a way on (it goes on looking)
     const slow = setTimeout(() => {
       if (!menu.isConnected) return;
       menu.replaceChildren(element("note", "Still looking\u2026 this one takes a while"), element("line"),
                            row("Open in TurboDM\u2026", 0, pick(null)));
+      partial();
     }, 10000);
     let reply = null;
     try {
@@ -105,6 +110,7 @@ globalThis.__turbodmMenu ??= (() => {
       const old = /bad message|unknown variant/i.test(error);
       menu.append(element("note", old ? "Update TurboDM to choose the quality here" : error));
       menu.append(element("line"), row("Open in TurboDM…", 0, pick(null)));
+      partial();
       return;
     }
     if (reply.title) menu.append(element("title", reply.title));
@@ -115,6 +121,7 @@ globalThis.__turbodmMenu ??= (() => {
     if (videos.length && sounds.length) menu.append(element("line"));
     for (const c of sounds) menu.append(row(c.label, c.size, pick(c.id)));
     menu.append(element("line"), row("More choices…", 0, pick(null)));
+    partial();
   }
 
   return { STYLE, open, close, isOpen, say };
