@@ -18,7 +18,7 @@ class Player(SimpleHTTPRequestHandler):
         pass
 
     def guess_type(self, path):
-        if path.endswith("/movie"):
+        if Path(path).name == "movie":
             return "application/vnd.apple.mpegurl"
         return super().guess_type(path)
 
