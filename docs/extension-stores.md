@@ -34,7 +34,10 @@ What the store asks for:
   - `contextMenus`: for "Download with TurboDM" on links.
   - `cookies` and host permissions: to send the site's cookies with a download, so files that
     need you to be signed in download in TurboDM too.
-  - `storage`: for the extension's own settings.
+  - `storage` saves the extension's own settings.
+  - `webRequest` checks response types to detect HLS and DASH playlists, including URLs that
+    have no file extension. This lets the video button offer the complete stream when the
+    player uses a blob URL. The extension keeps these addresses in the current frame's memory.
 - **Remote code:** none.
 - **Data use:** nothing is collected or sent off the computer.
 - **Privacy policy:** <https://github.com/xsobhi/turbodm/blob/main/docs/privacy.md>
